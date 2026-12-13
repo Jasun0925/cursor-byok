@@ -89,7 +89,12 @@ async fn automatic_summary_reads_earliest_tasks_and_carries_progress_between_bat
     let requests = provider.requests();
     let summaries = requests
         .iter()
-        .filter(|request| request.prompt.tools.is_empty())
+        .filter(|request| {
+            request
+                .history
+                .last()
+                .is_some_and(|message| message.message_id == "compaction:instruction")
+        })
         .collect::<Vec<_>>();
     let source = serde_json::to_string(&summaries).unwrap();
     for fact in [

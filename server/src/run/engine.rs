@@ -229,7 +229,14 @@ impl RunEngine {
                 compaction_estimate.filter(|_| !preflight_compaction_failed)
             {
                 match self
-                    .auto_compact(prepared, checkpoint, &messages, client, cancellation)
+                    .auto_compact(
+                        prepared,
+                        checkpoint,
+                        &messages,
+                        client,
+                        cancellation,
+                        Some(estimated_tokens),
+                    )
                     .await
                 {
                     Ok((next_checkpoint, compaction_usage)) => {
@@ -288,7 +295,7 @@ impl RunEngine {
             let history = if prepared.action == RunAction::Compact {
                 super::history::user_terminated(
                     history,
-                    "compaction:instruction",
+                    super::compaction::INSTRUCTION_MESSAGE_ID,
                     super::compaction::INSTRUCTIONS,
                 )
             } else {
@@ -512,7 +519,14 @@ impl RunEngine {
                                     Err(error) => return (RunOutcome::Failed(error.into()), usage),
                                 };
                             match self
-                                .auto_compact(prepared, checkpoint, &messages, client, cancellation)
+                                .auto_compact(
+                                    prepared,
+                                    checkpoint,
+                                    &messages,
+                                    client,
+                                    cancellation,
+                                    None,
+                                )
                                 .await
                             {
                                 Ok((next_checkpoint, compaction_usage)) => {

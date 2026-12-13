@@ -40,6 +40,38 @@ pub(super) fn instructions() -> crate::Result<String> {
     instructions_at(&crate::config::compaction_prompt_path()?)
 }
 
+/// Provider-visible ID of the transient message that asks for a summary.
+pub(super) const INSTRUCTION_MESSAGE_ID: &str = "compaction:instruction";
+
+/// Appended to the summary instruction when the whole conversation is
+/// summarized in one call that reuses its cached prompt, tools and history.
+pub(super) const SINGLE_PASS_NOTE: &str = "This is an automatic context compaction, not a new task. Write the durable summary of the conversation above now. Do not call tools and do not continue the work. After this summary, the latest workspace context and the user's current request are sent again verbatim, so record progress, decisions, results and unfinished work rather than restating them.";
+
+/// Upper bound for a single-pass summary. A summary longer than this no longer
+/// saves much context, and the bound keeps the call well inside idle limits.
+const MAX_SINGLE_PASS_OUTPUT_TOKENS: u64 = 32_768;
+
+/// Output budget for summarizing the full history in one call, or `None` when
+/// the history plus the instruction leaves less room than a summary needs.
+///
+/// The single call keeps the conversation's instructions, tools, reasoning
+/// settings and history unchanged, so the provider can serve the whole prefix
+/// from its prompt cache instead of writing a new transcript.
+pub(super) fn single_pass_output_tokens(
+    context_window: u64,
+    estimated_input: u64,
+    instruction_tokens: u64,
+    configured_output: Option<u64>,
+) -> Option<u64> {
+    let room = context_window
+        .checked_sub(estimated_input)?
+        .checked_sub(instruction_tokens)?;
+    let output = room
+        .min(MAX_SINGLE_PASS_OUTPUT_TOKENS)
+        .min(configured_output.unwrap_or(u64::MAX));
+    (output >= output_tokens(context_window)).then_some(output)
+}
+
 fn instructions_at(path: &Path) -> crate::Result<String> {
     Ok(crate::config::compaction_prompt_override_at(path)?.unwrap_or_else(|| INSTRUCTIONS.into()))
 }
@@ -247,6 +279,34 @@ mod tests {
         assert_eq!(context_budget(1_000_000), 900_000);
         assert_eq!(context_budget(0), 0);
         assert_eq!(context_budget(1), 1);
+    }
+
+    #[test]
+    fn single_pass_fits_only_when_a_full_summary_has_room() {
+        // A 1M conversation that just crossed its 900K budget has ample room.
+        assert_eq!(
+            single_pass_output_tokens(1_000_000, 905_000, 200, None),
+            Some(32_768)
+        );
+        // A lower configured output limit still applies.
+        assert_eq!(
+            single_pass_output_tokens(1_000_000, 905_000, 200, Some(16_000)),
+            Some(16_000)
+        );
+        // Room left after the input, bounded by the window.
+        assert_eq!(
+            single_pass_output_tokens(200_000, 185_000, 200, None),
+            Some(14_800)
+        );
+        // Less room than a batched summary would reserve: batch instead.
+        assert_eq!(single_pass_output_tokens(200_000, 193_000, 200, None), None);
+        assert_eq!(
+            single_pass_output_tokens(1_000_000, 905_000, 200, Some(4_000)),
+            None
+        );
+        // Input already over the window.
+        assert_eq!(single_pass_output_tokens(100_000, 150_000, 200, None), None);
+        assert_eq!(single_pass_output_tokens(100_000, 99_900, 200, None), None);
     }
 
     #[test]

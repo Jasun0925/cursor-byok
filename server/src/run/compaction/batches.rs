@@ -118,7 +118,7 @@ impl Batches {
             ));
         }
         // Include the instruction and previous summary in every budget calculation.
-        history.push(text_message("compaction:instruction", UPDATE.into()));
+        history.push(text_message(super::INSTRUCTION_MESSAGE_ID, UPDATE.into()));
         let prefix_len = history.len();
         let mut used = estimate_context_tokens(prompt, &history)
             + non_ascii_bytes(&prompt.instructions)

@@ -7,6 +7,8 @@ mod fixtures;
 mod recovery;
 #[path = "compaction/retention.rs"]
 mod retention;
+#[path = "compaction/single_pass.rs"]
+mod single_pass;
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
