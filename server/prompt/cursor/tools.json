@@ -854,7 +854,7 @@
               "minimum": 0
             },
             "limit": {
-              "description": "Maximum bytes in a cached page, default 16384. Pages end at UTF-8 character boundaries. Applies only with content_id.",
+              "description": "Maximum bytes in the returned page, default 16384. Pages end at UTF-8 character boundaries. Applies to a new fetch and to cached reads; offset still requires content_id.",
               "type": "integer",
               "minimum": 4,
               "maximum": 16384

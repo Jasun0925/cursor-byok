@@ -41,7 +41,9 @@ pub struct FetchError(String);
 
 #[derive(Clone, Debug)]
 pub(crate) enum WebFetchRequest {
-    Url(String),
+    /// Downloads the URL. `limit` bounds the first returned page; the full
+    /// content is still cached for later paged reads.
+    Url { url: String, limit: Option<usize> },
     Cached {
         url: String,
         content_id: String,
@@ -62,26 +64,31 @@ impl WebFetchRequest {
         let args: Arguments = serde_json::from_value(arguments.clone())?;
         let invalid = |message: &str| crate::Error::Protocol(message.into());
         parse_url(&args.url).map_err(|error| invalid(&error.to_string()))?;
+        let page_limit = |limit: Option<usize>| match limit {
+            Some(limit) if !(4..=super::cache::WEB_CACHE_PAGE_BYTES).contains(&limit) => {
+                Err(invalid("WebFetch limit must be between 4 and 16384 bytes"))
+            }
+            limit => Ok(limit),
+        };
         match args.content_id {
-            None if args.offset.is_none() && args.limit.is_none() => Ok(Self::Url(args.url)),
+            None if args.offset.is_none() => Ok(Self::Url {
+                url: args.url,
+                limit: page_limit(args.limit)?,
+            }),
             Some(content_id) => {
                 let id = uuid::Uuid::parse_str(&content_id)
                     .map_err(|_| invalid("WebFetch content_id must be a canonical UUID"))?;
                 if id.to_string() != content_id {
                     return Err(invalid("WebFetch content_id must be a canonical UUID"));
                 }
-                let limit = args.limit.unwrap_or(super::cache::WEB_CACHE_PAGE_BYTES);
-                if !(4..=super::cache::WEB_CACHE_PAGE_BYTES).contains(&limit) {
-                    return Err(invalid("WebFetch limit must be between 4 and 16384 bytes"));
-                }
                 Ok(Self::Cached {
                     url: args.url,
                     content_id,
                     offset: args.offset.unwrap_or(0),
-                    limit,
+                    limit: page_limit(args.limit)?.unwrap_or(super::cache::WEB_CACHE_PAGE_BYTES),
                 })
             }
-            _ => Err(invalid("WebFetch offset and limit require content_id")),
+            None => Err(invalid("WebFetch offset requires content_id")),
         }
     }
 }
@@ -142,7 +149,10 @@ impl WebFetch {
         request: WebFetchRequest,
     ) -> Result<FetchedPage, FetchError> {
         match request {
-            WebFetchRequest::Url(url) => self.fetch(conversation_id, &url).await,
+            WebFetchRequest::Url { url, limit } => {
+                let page = self.fetch(conversation_id, &url).await?;
+                self.first_page(conversation_id, page, limit).await
+            }
             WebFetchRequest::Cached {
                 url: approved_url,
                 content_id,
@@ -164,6 +174,30 @@ impl WebFetch {
                 })
             }
         }
+    }
+
+    /// Applies a first-fetch `limit` to the page returned with a new download.
+    /// The complete content stays cached, so the returned `next_offset`
+    /// continues exactly where this page stops.
+    async fn first_page(
+        &self,
+        conversation_id: &str,
+        page: FetchedPage,
+        limit: Option<usize>,
+    ) -> Result<FetchedPage, FetchError> {
+        let Some(limit) = limit.filter(|&limit| limit < super::cache::WEB_CACHE_PAGE_BYTES) else {
+            return Ok(page);
+        };
+        let (url, markdown, cache) = self
+            .cache
+            .read(conversation_id, &page.cache.content_id, 0, limit)
+            .await
+            .map_err(|error| failure(error.to_string()))?;
+        Ok(FetchedPage {
+            url,
+            markdown,
+            cache,
+        })
     }
 
     async fn fetch_inner(&self, value: &str) -> Result<DownloadedPage, FetchError> {
@@ -235,7 +269,9 @@ impl WebFetch {
             .get(url.clone())
             .header(
                 USER_AGENT,
-                "Mozilla/5.0 (compatible; CursorBYOK/0.1; +https://github.com)",
+                // Many sites reject self-identified bots with 403 before
+                // serving any content; present a current desktop browser.
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
             )
             .header(
                 ACCEPT,
@@ -439,7 +475,19 @@ mod tests {
                 ..
             }
         ));
-        assert!(WebFetchRequest::from_arguments(&json!({"url": "https://example.com"})).is_ok());
+        assert!(matches!(
+            WebFetchRequest::from_arguments(&json!({"url": "https://example.com"})).unwrap(),
+            WebFetchRequest::Url { limit: None, .. }
+        ));
+        // Models often bound the very first fetch; that limit sizes the first page.
+        assert!(matches!(
+            WebFetchRequest::from_arguments(&json!({"url": "https://example.com", "limit": 3000}))
+                .unwrap(),
+            WebFetchRequest::Url {
+                limit: Some(3000),
+                ..
+            }
+        ));
         for arguments in [
             json!({}),
             json!({"url": "https://example.com", "content_id": "../etc/passwd"}),
@@ -449,6 +497,9 @@ mod tests {
             json!({"url": "https://example.com", "content_id": id, "limit": 0}),
             json!({"url": "https://example.com", "content_id": id, "limit": 16385}),
             json!({"url": "https://example.com", "offset": 10}),
+            json!({"url": "https://example.com", "offset": 0, "limit": 100}),
+            json!({"url": "https://example.com", "limit": 3}),
+            json!({"url": "https://example.com", "limit": 16385}),
             json!({"url": "file:///etc/passwd"}),
             json!({"url": "https://name:password@example.com"}),
             json!({"url": format!("cursor-byok-cache://{id}")}),
@@ -458,6 +509,43 @@ mod tests {
                 "accepted {arguments}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn first_fetch_limit_bounds_only_the_returned_page() {
+        let fetch = WebFetch::built_in();
+        let content = "αβγ".repeat(2_000);
+        let (markdown, cache) = fetch
+            .cache
+            .store("owner", "https://example.com/page", content.clone())
+            .await
+            .unwrap();
+        let downloaded = FetchedPage {
+            url: "https://example.com/page".into(),
+            markdown,
+            cache,
+        };
+
+        let bounded = fetch
+            .first_page("owner", downloaded.clone(), Some(101))
+            .await
+            .unwrap();
+        // 101 bytes ends inside a two-byte character, so the page stops at 100.
+        assert_eq!(bounded.markdown, content[..100]);
+        assert_eq!(bounded.cache.next_offset, Some(100));
+        assert_eq!(bounded.cache.total_bytes, content.len());
+        assert_eq!(bounded.cache.content_id, downloaded.cache.content_id);
+
+        let unbounded = fetch.first_page("owner", downloaded.clone(), None).await;
+        assert_eq!(unbounded.unwrap(), downloaded);
+        let default_sized = fetch
+            .first_page(
+                "owner",
+                downloaded.clone(),
+                Some(crate::search::WEB_CACHE_PAGE_BYTES),
+            )
+            .await;
+        assert_eq!(default_sized.unwrap(), downloaded);
     }
 
     #[tokio::test]

@@ -194,7 +194,7 @@ fn every_prompt_mode_loads_the_captured_tool_set() {
             "SembleSearch",
             "SembleFindRelated",
         ],
-        "cd723610736de6cbe9ff033cf42d7dd3239421ef0894396d0224172a322f5f25",
+        "b6859122ea26f284687652341447908476565ca15dccade77ab889bb45b76551",
     );
     assert_mode(
         &assets,
@@ -216,7 +216,7 @@ fn every_prompt_mode_loads_the_captured_tool_set() {
             "SembleSearch",
             "SembleFindRelated",
         ],
-        "843de486d7e3579121d704c753a9b8f797fcd6f046d0e868ef2bc8d5994401be",
+        "5fdaaca15099f255186782c047f2257845724230fb2ba113efdbccf5e4733d43",
     );
     assert_mode(
         &assets,
@@ -240,7 +240,7 @@ fn every_prompt_mode_loads_the_captured_tool_set() {
             "SembleSearch",
             "SembleFindRelated",
         ],
-        "cd723610736de6cbe9ff033cf42d7dd3239421ef0894396d0224172a322f5f25",
+        "b6859122ea26f284687652341447908476565ca15dccade77ab889bb45b76551",
     );
     assert_mode(
         &assets,
@@ -266,7 +266,7 @@ fn every_prompt_mode_loads_the_captured_tool_set() {
             "SembleSearch",
             "SembleFindRelated",
         ],
-        "6025726a72dca3f1df761601e96a54c452369f10bfbac65789aa8ecb89d9ca42",
+        "06e2f419e46ed36410d50f490ff49ee21e35e6939052ed78cabfa86e9b0ba9f1",
     );
     assert_mode(
         &assets,
@@ -293,7 +293,7 @@ fn every_prompt_mode_loads_the_captured_tool_set() {
             "SembleSearch",
             "SembleFindRelated",
         ],
-        "11c52a745faefb4f91ec9aeb9d470ea4853b5ede04af3570ed3167834dc84965",
+        "fb243b1c0589cb01337f2cd4f72fa7e49178ab71a74df4bc4caac685bd6e5dee",
     );
     assert_mode(
         &assets,
@@ -303,7 +303,7 @@ fn every_prompt_mode_loads_the_captured_tool_set() {
     );
     assert_eq!(
         schema_digest(&assets.mode(Mode::Agent).tools),
-        "76500c734898cebdffc3c74d87f29c652af5c8439d2633e0e37460ef40fb78a8"
+        "841a8d51408d49573502c4261b6d3171905c9b963e94e2e1f79779aef5ff340b"
     );
     let task = assets
         .mode(Mode::Agent)
@@ -333,6 +333,16 @@ fn every_prompt_mode_loads_the_captured_tool_set() {
             .unwrap()
             .contains("do not combine it with `nohup`, `&`, `disown`")
     );
+    let web_fetch = assets
+        .mode(Mode::Agent)
+        .tools
+        .iter()
+        .find(|tool| tool.name == "WebFetch")
+        .unwrap();
+    assert!(web_fetch.parameters["properties"]["limit"]["description"]
+        .as_str()
+        .unwrap()
+        .contains("Applies to a new fetch and to cached reads"));
     for mode in [
         Mode::Agent,
         Mode::Ask,
