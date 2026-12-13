@@ -283,3 +283,58 @@ fn local_model_labels_are_escaped_like_client_labels() {
     assert!(text.contains("A &lt;/subagent_models&gt; &amp; B"));
     assert_eq!(text.matches("</subagent_models>").count(), 1);
 }
+
+fn selection(model_id: &str) -> crate::model::ModelSelection {
+    crate::model::ModelSelection {
+        model_id: model_id.into(),
+        reasoning_enabled: true,
+        reasoning_effort: Some("medium".into()),
+        context_window_tokens: Some(500_000),
+    }
+}
+
+fn cursor_default(model_id: &str) -> ModelSpec {
+    // What Cursor sends when it starts a subagent from the model ID alone.
+    let mut model = ModelSpec::new(model_id);
+    model.reasoning.enabled = true;
+    model.reasoning.effort = Some("high".into());
+    model.context_window_tokens = Some(200_000);
+    model
+}
+
+#[test]
+fn subagent_of_the_same_model_inherits_the_parent_selection() {
+    let mut model = cursor_default("opus");
+    assert!(super::model::inherit_parent_selection(
+        &mut model,
+        &selection("opus")
+    ));
+    assert!(model.reasoning.enabled);
+    assert_eq!(model.reasoning.effort.as_deref(), Some("medium"));
+    assert_eq!(model.context_window_tokens, Some(500_000));
+}
+
+#[test]
+fn subagent_of_another_model_keeps_its_own_request() {
+    let mut model = cursor_default("sonnet");
+    assert!(!super::model::inherit_parent_selection(
+        &mut model,
+        &selection("opus")
+    ));
+    assert_eq!(model, cursor_default("sonnet"));
+}
+
+#[test]
+fn parent_without_reasoning_or_context_is_inherited_exactly() {
+    let mut model = cursor_default("opus");
+    let parent = crate::model::ModelSelection {
+        model_id: "opus".into(),
+        reasoning_enabled: false,
+        reasoning_effort: None,
+        context_window_tokens: None,
+    };
+    assert!(super::model::inherit_parent_selection(&mut model, &parent));
+    assert!(!model.reasoning.enabled);
+    assert_eq!(model.reasoning.effort, None);
+    assert_eq!(model.context_window_tokens, None);
+}

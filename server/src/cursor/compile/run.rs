@@ -161,9 +161,40 @@ pub(crate) async fn prepare(
         mode_from_proto(mode_number)?
     };
     let mut model = model::requested_model(request)?;
+    let cursor_selection = crate::model::ModelSelection::of(&model);
+    let subagent_type = request
+        .subagent_type_name
+        .as_deref()
+        .filter(|name| !name.is_empty());
+    let parent_conversation = subagent_type
+        .and(request.conversation_group_id.as_deref())
+        .filter(|parent| !parent.is_empty() && *parent != conversation_id.as_str())
+        .map(ConversationId::new);
+    let inherited = match parent_conversation.as_ref() {
+        Some(parent) => match store.model_selection(parent).await? {
+            Some(selection) => model::inherit_parent_selection(&mut model, &selection),
+            None => false,
+        },
+        None => false,
+    };
     if let Some(configured_model) = store.model(&model.model_id).await? {
         configured_model.configure(&mut model);
     }
+    tracing::info!(
+        subagent_type = subagent_type.unwrap_or_default(),
+        parent_conversation_id = parent_conversation
+            .as_ref()
+            .map(ConversationId::as_str)
+            .unwrap_or_default(),
+        model_id = %model.model_id,
+        requested_effort = cursor_selection.reasoning_effort.as_deref().unwrap_or_default(),
+        requested_context = cursor_selection.context_window_tokens.unwrap_or_default(),
+        inherited,
+        effort = model.reasoning.effort.as_deref().unwrap_or_default(),
+        reasoning = model.reasoning.enabled,
+        context = model.context_window_tokens.unwrap_or_default(),
+        "resolved Cursor Run model selection"
+    );
     let dynamic = context::dynamic_mcp(request, &request_context)?;
     let subagent_model_overrides = model::overrides(request)?;
     let subagents_disabled = subagent_model_overrides
@@ -198,6 +229,14 @@ pub(crate) async fn prepare(
         }
         Some(_) | None => store.ensure_conversation(&conversation_id).await?,
     };
+    // Only a turn the user started in the root conversation records the
+    // selection subagents inherit; background completions and resumes may carry
+    // a default variant rather than the user's choice.
+    if subagent_type.is_none() && starts_turn && !background_completion {
+        store
+            .save_model_selection(&conversation_id, &cursor_selection)
+            .await?;
+    }
     let base_checkpoint_id = match input_id.as_deref() {
         Some(input_id) => {
             let anchored = store

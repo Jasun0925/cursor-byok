@@ -2,7 +2,7 @@
 use crate::{
     cursor::protocol::proto::agent::v1 as pb,
     model::{
-        parse_token_count, ModelLatency, ModelSpec, ReasoningSpec, SubagentKind,
+        parse_token_count, ModelLatency, ModelSelection, ModelSpec, ReasoningSpec, SubagentKind,
         SubagentModelOverride,
     },
     Error, Result,
@@ -37,6 +37,23 @@ pub fn requested_model(request: &pb::AgentRunRequest) -> Result<ModelSpec> {
         return Err(Error::Protocol("Cursor Run does not select a model".into()));
     };
     Ok(model)
+}
+
+/// Applies the parent conversation's selection to a subagent Run of the same
+/// model.
+///
+/// Cursor starts a subagent from the model ID alone, so its request can carry
+/// the catalog's default variant instead of the reasoning and context chosen
+/// in the parent conversation. Returns whether the selection was applied; a
+/// subagent running a different model keeps its own request.
+pub fn inherit_parent_selection(model: &mut ModelSpec, parent: &ModelSelection) -> bool {
+    if model.model_id != parent.model_id {
+        return false;
+    }
+    model.reasoning.enabled = parent.reasoning_enabled;
+    model.reasoning.effort = parent.reasoning_effort.clone();
+    model.context_window_tokens = parent.context_window_tokens;
+    true
 }
 
 pub fn overrides(

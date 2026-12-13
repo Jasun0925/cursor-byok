@@ -598,3 +598,24 @@ impl ModelSpec {
 fn inherit_model_options() -> bool {
     true
 }
+
+/// The reasoning and context Cursor selected for a model in one Run, before
+/// local model configuration is applied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelSelection {
+    pub model_id: String,
+    pub reasoning_enabled: bool,
+    pub reasoning_effort: Option<String>,
+    pub context_window_tokens: Option<u64>,
+}
+
+impl ModelSelection {
+    pub fn of(model: &ModelSpec) -> Self {
+        Self {
+            model_id: model.model_id.clone(),
+            reasoning_enabled: model.reasoning.enabled,
+            reasoning_effort: model.reasoning.effort.clone(),
+            context_window_tokens: model.context_window_tokens,
+        }
+    }
+}

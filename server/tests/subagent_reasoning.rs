@@ -12,13 +12,15 @@ use cursor_server::{
         protocol::{connect, proto::agent::v1 as pb},
         TransportCommand, TransportRegistry,
     },
-    model::{ModelConfigInput, OPENAI_CHAT_ENDPOINT, OPENAI_RESPONSES_ENDPOINT},
+    model::{ConversationId, ModelConfigInput, OPENAI_CHAT_ENDPOINT, OPENAI_RESPONSES_ENDPOINT},
     network::NetworkClients,
     plugin::{PluginRegistry, PluginRuntime},
     provider::ProviderRouter,
+    store::Store,
 };
 use prost::Message;
 use serde_json::{json, Value};
+use tokio::sync::mpsc::UnboundedReceiver;
 
 #[tokio::test]
 async fn subagent_reasoning_reaches_openai_chat_without_using_display_labels() {
@@ -30,8 +32,17 @@ async fn subagent_reasoning_reaches_responses_without_using_display_labels() {
     check_reasoning(OPENAI_RESPONSES_ENDPOINT).await;
 }
 
-async fn check_reasoning(endpoint: &'static str) {
-    let (captured, mut requests) = tokio::sync::mpsc::unbounded_channel();
+struct Harness {
+    registry: TransportRegistry,
+    store: Store,
+    requests: UnboundedReceiver<Value>,
+    address: std::net::SocketAddr,
+    server: tokio::task::JoinHandle<()>,
+    _directory: tempfile::TempDir,
+}
+
+async fn harness(endpoint: &'static str) -> Harness {
+    let (captured, requests) = tokio::sync::mpsc::unbounded_channel();
     let app = Router::new().route(
         endpoint,
         post(move |Json(body): Json<Value>| {
@@ -50,7 +61,7 @@ async fn check_reasoning(endpoint: &'static str) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let (_directory, store) = fixtures::temp_store().await;
+    let (directory, store) = fixtures::temp_store().await;
     let plugins = PluginRegistry::managed(
         store.clone(),
         PluginRuntime::managed().unwrap(),
@@ -69,67 +80,32 @@ async fn check_reasoning(endpoint: &'static str) {
         Arc::new(provider),
         PromptCompiler::new(PromptAssets::embedded().unwrap()),
     );
+    Harness {
+        registry,
+        store,
+        requests,
+        address,
+        server,
+        _directory: directory,
+    }
+}
 
-    // The child request is authoritative. Display labels must not silently
-    // replace its explicit High selection; no client-side inheritance is simulated.
-    for (index, (child, requested, configured, expected)) in [
-        (false, Some("max"), "low", Some("max")),
-        (true, Some("high"), "low", Some("high")),
-        (true, Some("max"), "low", Some("max")),
-        (true, None, "medium", Some("medium")),
-        (true, Some("max"), "none", None),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+impl Harness {
+    async fn model(&self, label: &str, endpoint: &str, configured: &str) -> String {
         let input: ModelConfigInput = serde_json::from_value(json!({
-            "display_name":format!("Configured label High {index}"),
-            "type":"openai", "base_url":format!("http://{address}/v1"),
+            "display_name":label,
+            "type":"openai", "base_url":format!("http://{}/v1", self.address),
             "api_key":"test-only", "tooltip_data":"fixture", "model_id":"gpt-test",
             "openai_endpoint":endpoint, "reasoning_effort":configured
         }))
         .unwrap();
-        let model = store.create_model(&input).await.unwrap();
-        let id = format!("reasoning-{index}");
-        let handle = registry.get_or_create(&id).await.unwrap();
+        self.store.create_model(&input).await.unwrap().model_hash
+    }
+
+    /// Runs one Cursor request to completion and returns the provider body.
+    async fn run(&mut self, key: &str, request: pb::AgentRunRequest) -> Value {
+        let handle = self.registry.get_or_create(key).await.unwrap();
         let mut output = handle.subscribe();
-        let request = pb::AgentRunRequest {
-            conversation_id: Some(id.clone()),
-            run_id: Some(id.clone()),
-            subagent_type_name: child.then(|| "generalPurpose".into()),
-            model_details: Some(pb::ModelDetails {
-                model_id: model.model_hash.clone(),
-                display_name: "Untrusted display label Max".into(),
-                ..Default::default()
-            }),
-            requested_model: Some(pb::RequestedModel {
-                model_id: model.model_hash,
-                max_mode: true,
-                parameters: requested
-                    .into_iter()
-                    .map(|effort| pb::requested_model::ModelParameterValue {
-                        id: "reasoning".into(),
-                        value: effort.into(),
-                    })
-                    .collect(),
-                ..Default::default()
-            }),
-            action: Some(pb::ConversationAction {
-                action: Some(pb::conversation_action::Action::UserMessageAction(
-                    pb::UserMessageAction {
-                        user_message: Some(pb::UserMessage {
-                            message_id: format!("user-{index}"),
-                            text: "Reply DONE".into(),
-                            mode: pb::AgentMode::Agent as i32,
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    },
-                )),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
         handle
             .command(TransportCommand::Append {
                 seqno: 0,
@@ -172,22 +148,212 @@ async fn check_reasoning(endpoint: &'static str) {
                 seqno += 1;
             }
         }
-        let body = requests.try_recv().expect("one actual HTTP request");
+        let body = self.requests.try_recv().expect("one actual HTTP request");
+        assert!(
+            self.requests.try_recv().is_err(),
+            "no duplicate provider request"
+        );
+        body
+    }
+
+    async fn shutdown(self) {
+        self.registry.shutdown().await;
+        self.server.abort();
+    }
+}
+
+fn request(
+    id: &str,
+    model_hash: &str,
+    parameters: &[(&str, &str)],
+    subagent: Option<&str>,
+    parent: Option<&str>,
+) -> pb::AgentRunRequest {
+    pb::AgentRunRequest {
+        conversation_id: Some(id.into()),
+        run_id: Some(id.into()),
+        subagent_type_name: subagent.map(Into::into),
+        conversation_group_id: parent.map(Into::into),
+        model_details: Some(pb::ModelDetails {
+            model_id: model_hash.into(),
+            display_name: "Untrusted display label Max".into(),
+            ..Default::default()
+        }),
+        requested_model: Some(pb::RequestedModel {
+            model_id: model_hash.into(),
+            max_mode: true,
+            parameters: parameters
+                .iter()
+                .map(|(id, value)| pb::requested_model::ModelParameterValue {
+                    id: (*id).into(),
+                    value: (*value).into(),
+                })
+                .collect(),
+            ..Default::default()
+        }),
+        action: Some(pb::ConversationAction {
+            action: Some(pb::conversation_action::Action::UserMessageAction(
+                pb::UserMessageAction {
+                    user_message: Some(pb::UserMessage {
+                        message_id: format!("user-{id}"),
+                        text: "Reply DONE".into(),
+                        mode: pb::AgentMode::Agent as i32,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+fn effort<'a>(endpoint: &str, body: &'a Value) -> Option<&'a Value> {
+    if endpoint == OPENAI_CHAT_ENDPOINT {
+        body.get("reasoning_effort")
+    } else {
+        body.pointer("/reasoning/effort")
+    }
+}
+
+async fn check_reasoning(endpoint: &'static str) {
+    let mut harness = harness(endpoint).await;
+    // The child request is authoritative when no parent conversation is
+    // linked. Display labels must not silently replace its explicit High
+    // selection.
+    for (index, (child, requested, configured, expected)) in [
+        (false, Some("max"), "low", Some("max")),
+        (true, Some("high"), "low", Some("high")),
+        (true, Some("max"), "low", Some("max")),
+        (true, None, "medium", Some("medium")),
+        (true, Some("max"), "none", None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let model = harness
+            .model(
+                &format!("Configured label High {index}"),
+                endpoint,
+                configured,
+            )
+            .await;
+        let id = format!("reasoning-{index}");
+        let parameters = requested
+            .map(|effort| vec![("reasoning", effort)])
+            .unwrap_or_default();
+        let body = harness
+            .run(
+                &id,
+                request(
+                    &id,
+                    &model,
+                    &parameters,
+                    child.then_some("generalPurpose"),
+                    None,
+                ),
+            )
+            .await;
         assert_eq!(body["model"], "gpt-test");
-        let effort = if endpoint == OPENAI_CHAT_ENDPOINT {
-            body.get("reasoning_effort")
-        } else {
-            body.pointer("/reasoning/effort")
-        };
-        assert_eq!(effort, expected.map(Value::from).as_ref(), "{body}");
+        assert_eq!(
+            effort(endpoint, &body),
+            expected.map(Value::from).as_ref(),
+            "{body}"
+        );
         if expected.is_none() && endpoint == OPENAI_RESPONSES_ENDPOINT {
             assert!(body.get("reasoning").is_none(), "{body}");
         }
-        assert!(
-            requests.try_recv().is_err(),
-            "no duplicate provider request"
-        );
     }
-    registry.shutdown().await;
-    server.abort();
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn subagent_inherits_the_parent_conversation_selection_of_the_same_model() {
+    let endpoint = OPENAI_CHAT_ENDPOINT;
+    let mut harness = harness(endpoint).await;
+    let model = harness.model("Opus", endpoint, "low").await;
+
+    let parent = harness
+        .run(
+            "parent",
+            request(
+                "parent",
+                &model,
+                &[("reasoning", "medium"), ("context", "500k")],
+                None,
+                None,
+            ),
+        )
+        .await;
+    assert_eq!(effort(endpoint, &parent), Some(&json!("medium")));
+    let saved = harness
+        .store
+        .model_selection(&ConversationId::new("parent"))
+        .await
+        .unwrap()
+        .expect("root turn records its selection");
+    assert_eq!(saved.model_id, model);
+    assert_eq!(saved.reasoning_effort.as_deref(), Some("medium"));
+    assert_eq!(saved.context_window_tokens, Some(500_000));
+
+    // Cursor starts the subagent with the catalog default variant.
+    let child = harness
+        .run(
+            "child",
+            request(
+                "child",
+                &model,
+                &[("reasoning", "high"), ("context", "200k")],
+                Some("generalPurpose"),
+                Some("parent"),
+            ),
+        )
+        .await;
+    assert_eq!(effort(endpoint, &child), Some(&json!("medium")), "{child}");
+    // A subagent never records a selection of its own.
+    assert_eq!(
+        harness
+            .store
+            .model_selection(&ConversationId::new("child"))
+            .await
+            .unwrap(),
+        None
+    );
+
+    // An unknown parent leaves the subagent request authoritative.
+    let orphan = harness
+        .run(
+            "orphan",
+            request(
+                "orphan",
+                &model,
+                &[("reasoning", "high")],
+                Some("generalPurpose"),
+                Some("missing-parent"),
+            ),
+        )
+        .await;
+    assert_eq!(effort(endpoint, &orphan), Some(&json!("high")), "{orphan}");
+
+    // A subagent running a different model keeps its own request.
+    let other = harness.model("Sonnet", endpoint, "low").await;
+    let different = harness
+        .run(
+            "different",
+            request(
+                "different",
+                &other,
+                &[("reasoning", "high")],
+                Some("generalPurpose"),
+                Some("parent"),
+            ),
+        )
+        .await;
+    assert_eq!(
+        effort(endpoint, &different),
+        Some(&json!("high")),
+        "{different}"
+    );
+    harness.shutdown().await;
 }

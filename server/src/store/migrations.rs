@@ -415,6 +415,12 @@ mod tests {
                 ..Migrator::DEFAULT
             };
             first_four.run(&pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO conversations(conversation_id, updated_at_ms) VALUES ('kept', 7)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
             let checksum_before: Vec<u8> =
                 sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations WHERE version = 1")
                     .fetch_one(&pool)
@@ -465,11 +471,30 @@ mod tests {
             .await
             .unwrap();
 
+            let kept: (
+                i64,
+                Option<String>,
+                Option<i64>,
+                Option<String>,
+                Option<i64>,
+            ) = sqlx::query_as(
+                "SELECT updated_at_ms, selected_model_id, selected_reasoning_enabled,
+                            selected_reasoning_effort, selected_context_window_tokens
+                     FROM conversations WHERE conversation_id = 'kept'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
             assert_eq!(checksum_after, checksum_before);
-            assert_eq!(versions, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+            assert_eq!(
+                versions,
+                vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+            );
             assert_eq!(checkpoint_table_exists, 1);
             assert_eq!(argument_error_column_exists, 1);
             assert_eq!(strip_images_column_exists, 1);
+            assert_eq!(kept, (7, None, None, None, None));
         }
     }
 
