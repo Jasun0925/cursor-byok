@@ -378,6 +378,7 @@ fn failure(
     let retryable = match &failure {
         RunFailure::Protocol(_) => true,
         RunFailure::Provider(message) if is_rejected_request(message) => false,
+        RunFailure::Provider(message) if is_long_rate_limit(message) => false,
         RunFailure::Provider(_) => true,
         RunFailure::ProviderRefusal(_) | RunFailure::Store(_) | RunFailure::Client(_) => false,
     };
@@ -403,6 +404,64 @@ fn is_rejected_request(message: &str) -> bool {
             && token.bytes().all(|byte| byte.is_ascii_digit())
             && !matches!(token, "408" | "425" | "429")
     })
+}
+
+/// A rate limit longer than this is a spent quota, not a burst. Waiting out a
+/// fixed number of five-second retries cannot reach the reset time.
+const LONG_RATE_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A 429 whose body states the quota resets later than [`LONG_RATE_LIMIT`].
+///
+/// CLIProxyAPI reports a cooled-down credential pool as
+/// `... (reset after 54m49s)` in the 429 body, using Go duration syntax, after
+/// it has already retried its own credentials. Retrying here only delays the
+/// error the user needs to see; the message already states when to try again.
+fn is_long_rate_limit(message: &str) -> bool {
+    let Some((head, body)) = message.split_once(": ") else {
+        return false;
+    };
+    if !head.split_whitespace().any(|token| token == "429") {
+        return false;
+    }
+    static RESET_AFTER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let expression = RESET_AFTER.get_or_init(|| {
+        regex::Regex::new(r"reset after ((?:[0-9]+(?:\.[0-9]+)?(?:h|ms|m|s|us|µs|ns))+)")
+            .expect("valid reset duration expression")
+    });
+    expression
+        .captures(body)
+        .and_then(|captures| go_duration(&captures[1]))
+        .is_some_and(|duration| duration > LONG_RATE_LIMIT)
+}
+
+/// Parses a Go `time.Duration` string such as `3h56m44s` or `1.5s`.
+fn go_duration(text: &str) -> Option<std::time::Duration> {
+    static UNIT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let expression = UNIT.get_or_init(|| {
+        regex::Regex::new(r"([0-9]+(?:\.[0-9]+)?)(h|ms|m|s|us|µs|ns)")
+            .expect("valid duration unit expression")
+    });
+    let mut seconds = 0.0_f64;
+    let mut consumed = 0;
+    for captures in expression.captures_iter(text) {
+        let whole = captures.get(0)?;
+        if whole.start() != consumed {
+            return None;
+        }
+        consumed = whole.end();
+        let value: f64 = captures[1].parse().ok()?;
+        seconds += value
+            * match &captures[2] {
+                "h" => 3_600.0,
+                "m" => 60.0,
+                "s" => 1.0,
+                "ms" => 1e-3,
+                "us" | "µs" => 1e-6,
+                _ => 1e-9,
+            };
+    }
+    (consumed == text.len() && consumed > 0 && seconds.is_finite())
+        .then(|| std::time::Duration::from_secs_f64(seconds))
 }
 
 fn terminal_failure(
@@ -552,5 +611,64 @@ mod tests {
             None,
         );
         assert!(body_number.retryable);
+    }
+
+    fn provider(message: &str) -> Box<ModelCycleFailure> {
+        failure(
+            RunFailure::Provider(message.into()),
+            String::new(),
+            String::new(),
+            None,
+        )
+    }
+
+    #[test]
+    fn spent_quota_rate_limits_are_not_retried() {
+        // Verbatim CLIProxyAPI bodies from the local call log.
+        let pool = provider(
+            "Anthropic 429 Too Many Requests: {\"type\":\"error\",\"error\":{\"type\":\
+             \"rate_limit_error\",\"message\":\"All credentials for model claude-opus-5-5 \
+             are cooling down via provider claude (last error: rate_limit_error: This request \
+             would exceed your account's rate limit. Please try again later.) (reset after \
+             54m49s)\"}}",
+        );
+        assert!(!pool.retryable);
+        let account = provider(
+            "Anthropic 429 Too Many Requests: {\"type\":\"error\",\"error\":{\"type\":\
+             \"rate_limit_error\",\"message\":\"This request would exceed your account's rate \
+             limit. Please try again later. (reset after 3h56m44s)\"}}",
+        );
+        assert!(!account.retryable);
+        let chat = provider(
+            "OpenAI Chat 429 Too Many Requests: {\"error\":{\"code\":\"model_cooldown\",\
+             \"message\":\"cooling down (reset after 2m0.5s)\"}}",
+        );
+        assert!(!chat.retryable);
+    }
+
+    #[test]
+    fn short_or_unspecified_rate_limits_stay_retryable() {
+        assert!(provider("Anthropic 429 Too Many Requests: busy (reset after 20s)").retryable);
+        assert!(provider("Anthropic 429 Too Many Requests: busy (reset after 1m0s)").retryable);
+        assert!(provider("Anthropic 429 Too Many Requests: rate_limit_error").retryable);
+        assert!(provider("Anthropic 429 Too Many Requests: (reset after soon)").retryable);
+    }
+
+    #[test]
+    fn reset_text_outside_a_429_does_not_change_retries() {
+        assert!(provider("Anthropic 503 Service Unavailable: (reset after 3h0m0s)").retryable);
+        assert!(provider("Anthropic 502 Bad Gateway: upstream 429 (reset after 3h0m0s)").retryable);
+    }
+
+    #[test]
+    fn go_durations_parse_exactly() {
+        use std::time::Duration;
+        assert_eq!(go_duration("3h56m44s"), Some(Duration::from_secs(14_204)));
+        assert_eq!(go_duration("54m49s"), Some(Duration::from_secs(3_289)));
+        assert_eq!(go_duration("500ms"), Some(Duration::from_millis(500)));
+        assert_eq!(go_duration("1.5s"), Some(Duration::from_millis(1_500)));
+        assert_eq!(go_duration(""), None);
+        assert_eq!(go_duration("5x"), None);
+        assert_eq!(go_duration("5s junk"), None);
     }
 }
