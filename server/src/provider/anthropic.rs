@@ -73,7 +73,8 @@ impl Provider for AnthropicProvider {
                 let tool_count = request.prompt.tools.len();
                 body["tools"] = json!(request.prompt.tools.iter().enumerate().map(|(index, tool)| {
                     let mut value = json!({
-                        "name": tool.name, "description": tool.description, "input_schema": tool.parameters
+                        "name": tool.name, "description": tool.description,
+                        "input_schema": super::anthropic_schema::input_schema(&tool.parameters)
                     });
                     if index + 1 == tool_count {
                         value["cache_control"] = json!({"type": "ephemeral"});

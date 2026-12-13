@@ -1,5 +1,6 @@
 //! Defines the provider interface and exports provider implementations.
 mod anthropic;
+mod anthropic_schema;
 mod attempt;
 mod event;
 mod normalize;
