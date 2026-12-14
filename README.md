@@ -2,7 +2,7 @@
 
 # Cursor BYOK
 
-Use your own model APIs in Cursor with Agent, tool calling, Skills, and MCP workflows.
+Run Cursor's Agent on your own model APIs — tool calls, subagents, Skills, and MCP included.
 
 [中文说明](./README-CN.md) · [Download](https://github.com/Jasun0925/cursor-byok/releases/latest) · [Releases](https://github.com/Jasun0925/cursor-byok/releases) · [Issues](https://github.com/Jasun0925/cursor-byok/issues)
 
@@ -13,91 +13,96 @@ Use your own model APIs in Cursor with Agent, tool calling, Skills, and MCP work
 
 </div>
 
-![Cursor BYOK dashboard](./images/en-home-1.png)
+## What it is
 
-## About
+Cursor BYOK is a desktop app that runs a local gateway next to Cursor. Cursor keeps doing what it does — editing files, running the terminal, showing diffs — while every Agent turn is answered by a model you configure instead of Cursor's own.
 
-This repository publishes Cursor BYOK from [Jasun0925/cursor-byok](https://github.com/Jasun0925/cursor-byok). The application runs a local gateway that turns Cursor Agent requests into requests to the model APIs you configure.
+```text
+Cursor ──Agent request──► Cursor BYOK (local) ──► your model API
+  ▲                            │                   OpenAI Responses / Chat Completions
+  │                            │                   Anthropic Messages / CLIProxyAPI
+  └──── text, tool calls ◄─────┘
+        Cursor runs the tools, the results continue the turn
+```
 
-It is based on [leookun/cursor-byok](https://github.com/leookun/cursor-byok). That upstream repository is archived. Installers, updates, and issues for this line are on this repository. The current release is [v2.1.1](https://github.com/Jasun0925/cursor-byok/releases/tag/v2.1.1).
+This repository is a maintained fork of the archived [leookun/cursor-byok](https://github.com/leookun/cursor-byok). Installers, in-app updates, and issues for this line all come from here.
 
-> Cursor BYOK is free and open source. Your model provider may charge for API usage. This project is independent of Cursor. The local gateway sends requests to the model service you choose.
-
-## Releases
-
-| Release | What changed |
-| --- | --- |
-| [v1.0.18](https://github.com/Jasun0925/cursor-byok/releases/tag/v1.0.18) | Keep Agent turns on `AgentService/RunSSE`. Cursor's `agent_host_local_loop` gate was sending turns to `InferenceService/RunInference`, which this gateway cannot decode and reported as `ConversationStateStructure.summary` wire type `ThirtyTwoBit`. Updates and the updater signing key come from this repository. |
-| [v1.0.19](https://github.com/Jasun0925/cursor-byok/releases/tag/v1.0.19) | Decode user images stored as `{ "__type": "Uint8Array", "hex": "..." }` in conversation history. Chats that already contained those images no longer stop with `Cursor message is missing image`. |
-| [v1.0.20](https://github.com/Jasun0925/cursor-byok/releases/tag/v1.0.20) | Keep images returned by tools available on the next turn. Record successful edit snapshots in `file_states_v2` so Review can list files after a reload. On macOS, preserve a hidden Dock icon when the window is opened again. |
-| [v1.0.21](https://github.com/Jasun0925/cursor-byok/releases/tag/v1.0.21) | Optional CLIProxyAPI tab, enabled in Settings: start `cli-proxy-api` from a chosen directory, view its output, and open its management page. Minimize to the menu bar tray. Remove the tutorial tab. |
-| [v1.0.22](https://github.com/Jasun0925/cursor-byok/releases/tag/v1.0.22) | Settings can remove conversation data blocks that no saved conversation, image, or running task uses, then reclaim the space. Built-in Grok, ChatGPT/Codex, and Google plugins renew OAuth credentials (plugin API 2, from upstream v1.1.0). BidiAppend decode errors no longer write request content to the log. |
-| [v1.0.23](https://github.com/Jasun0925/cursor-byok/releases/tag/v1.0.23) | Accept conversation messages that Cursor 3.29 and later send in the binary `data_binary` field, so turns from newer Cursor are no longer rejected. Assistant messages with several reasoning signatures no longer fail. |
-| [v1.0.24](https://github.com/Jasun0925/cursor-byok/releases/tag/v1.0.24) | Merge upstream v1.2.4. Automatic compaction summarizes the whole history in batches and keeps the original history when summarizing fails. Cursor sees the context window configured for each model, and usage is estimated when the provider returns none. Long tool call IDs no longer collide. Resumed turns keep their context. Cursor relays use HTTP/2. Desktop: add discovered models in a batch, export and import model settings as JSON, set token prices and view usage per model, follow the system theme, open Cursor from the toolbar, a Gemini preset, and Russian. Tool calls that Cursor history left without a result no longer fail the turn (`assistant tool call has no result`). The Statsig bootstrap is answered within 20 seconds. |
-| [v2.0.0](https://github.com/Jasun0925/cursor-byok/releases/tag/v2.0.0) | Tool calls left without a result are completed as cancelled only in the request sent to the model; the saved history is no longer changed. When Cursor sends a longer history than the last saved one, the newer history is used instead of failing with `stable history shrank`. Automatic compaction: a summary that keeps streaming is no longer cut off at 30 seconds (it fails after 60 seconds without output, 10 minutes at most); when a summary fails, the turn is answered from the full history instead of failing; summary output is 4K–8K tokens depending on the context window. The git status in workspace context lists at most 200 lines and counts the rest by kind. |
-| [v2.1.0](https://github.com/Jasun0925/cursor-byok/releases/tag/v2.1.0) | When the history still fits the context window, automatic compaction summarizes in one call that keeps the conversation's instructions, tools and history, so the provider's prompt cache is reused; otherwise it falls back to batches. Subagents of the same model inherit the reasoning effort and context chosen in the parent conversation. Top-level `anyOf`/`oneOf`/`allOf` in tool schemas are merged for Anthropic, which rejected them with 400. A 429 that reports a reset longer than 60 seconds fails at once instead of being retried. WebFetch accepts `limit` on the first fetch and sends a browser User-Agent. The database adds columns to record the parent conversation's model selection. |
-| [v2.1.1](https://github.com/Jasun0925/cursor-byok/releases/tag/v2.1.1) | Cursor's default variant for a model, which also labels subagents, follows the model's configured effort instead of always High. Fast sends `speed: "fast"` to Claude; an account without usage credits fails at once instead of retrying. Tool names that lost CLIProxyAPI's `mcp__<server>__` alias prefix (such as `banner_Read`) run as the offered tool. |
-
-Install from the [latest release](https://github.com/Jasun0925/cursor-byok/releases/latest). Release notes there describe that build.
+> Cursor BYOK is free and open source and is not affiliated with Cursor. Your model provider may charge for API usage.
 
 ## Features
 
-- **Your own model services:** Configure endpoints, API keys, model IDs, context limits, and generation parameters.
-- **Three API protocols:** OpenAI Responses, OpenAI Chat Completions, and Anthropic Messages.
-- **Model management and testing:** Add, duplicate, reorder, and batch-test configurations. Inspect time to first token and generation speed.
-- **Agent workflows:** Tool calls, subagents, Skills, MCP, multi-turn conversations, and context compaction. The model and API still have to support the feature you use.
-- **Call records:** Inspect request status, token usage, cache metrics, and errors.
-- **Plugins and external API:** Manage built-in plugins, and optionally expose model endpoints to other local applications.
-- **TAB settings:** Public service, official direct, or a custom TAB address.
-- **Desktop support:** macOS, Windows, and Linux.
+- **Your own models** — any OpenAI Responses, OpenAI Chat Completions, or Anthropic Messages endpoint, with your own key, model ID, context window, output limit, reasoning effort, headers, and extra parameters.
+- **The full Agent** — tool calls, subagents, Skills, MCP, multi-turn conversations, Remote SSH, and automatic context compaction.
+- **Prompt cache friendly** — requests keep a stable prefix, and automatic compaction reuses the cached conversation when it still fits.
+- **Cursor's controls work** — the model picker's reasoning effort, context size, and Fast are passed to the model; subagents follow the parent conversation's choice.
+- **CLIProxyAPI built in** — start `cli-proxy-api` from the app, watch its output, and open its management page (see [below](#cliproxyapi)).
+- **Visibility** — an overview and per-call history with status, time to first token, speed, tokens, cache hits, and errors; optional token prices per model.
+- **Model management** — presets, model discovery, batch add, duplicate, reorder, batch test, and JSON export/import.
+- **Plugins and local API** — built-in plugins for other model accounts, and an optional local API that lets other apps on this computer use your configured models.
+- **Desktop** — macOS, Windows, and Linux, with a tray icon and signed in-app updates.
 
-## Download and installation
+## Install
 
-Open the [latest release](https://github.com/Jasun0925/cursor-byok/releases/latest) and choose the asset for your system.
+Download from the [latest release](https://github.com/Jasun0925/cursor-byok/releases/latest):
 
-| Platform | Package |
+| Platform | File |
 | --- | --- |
-| macOS · Apple Silicon | `aarch64.app.tar.gz`. Extract it and move the application to Applications. |
-| macOS · Intel | `x64.app.tar.gz`. Extract it and move the application to Applications. |
-| Windows · x64 | `x64-setup.exe`, or `windows-amd64.zip` for the portable build. |
-| Linux · x64 | `.AppImage`, `.deb`, or `.rpm`. AppImage needs execute permission. |
+| macOS · Apple Silicon | `Cursor.BYOK_<version>_aarch64.app.tar.gz` — extract and move to Applications |
+| macOS · Intel | `Cursor.BYOK_<version>_x64.app.tar.gz` — extract and move to Applications |
+| Windows · x64 | `Cursor.BYOK_<version>_x64-setup.exe`, or `cursor-byok-<version>-windows-amd64.zip` (portable) |
+| Linux · x64 | `.AppImage` (make it executable), `.deb`, or `.rpm` |
 
-Files ending in `.sig` are updater signatures. `latest.json`, `portable-latest.json`, and `update.json` are update manifests.
+`.sig` files and `latest.json`, `portable-latest.json`, `update.json` are used by the updater; you don't need to download them.
 
 ## Quick start
 
-1. Install and open Cursor BYOK. Have the provider endpoint, API key, and model ID ready.
-2. Follow the in-app Cursor setup to create the local CA, trust the certificate, and enable the local connection.
-3. In **Model Settings**, add a model, choose the protocol that matches the endpoint, save, and run **Test**.
-4. Keep Cursor BYOK running, quit Cursor completely, then start Cursor again.
-5. Start a new conversation and select the configured model. **Auto** uses Cursor's own models.
-6. Send a short prompt, then a file read or another tool call whose result you can check.
+1. Open Cursor BYOK and go to **Models → Cursor**. Click **Enable Cursor takeover** and allow the certificate install when asked.
+2. Add a model: pick the **Model type** and **Request protocol** that match your endpoint, fill in **Server address**, **API Key**, and **Model name**, then **Save and test**.
+3. Quit Cursor completely and start it again. Keep Cursor BYOK running.
+4. In Cursor, start a new Agent conversation and pick your model. (**Auto** still uses Cursor's own models.)
+5. Ask it to read a file or run a harmless command to confirm tool calls work.
 
-If a Cursor update breaks the connection, repeat the in-app Cursor setup and restart Cursor.
+After a Cursor update breaks the connection, enable takeover again and restart Cursor.
 
-For Agent over Remote SSH, set `cursorAgentHost.remoteInferenceRoute` to `always` on that host. The application includes the same steps under **SSH**. See [Remote SSH](./docs/remote-ssh.md).
+## Configuring a model
 
-## Model configuration
-
-![Model settings](./images/en-model-1.png)
-
-| Provider endpoint | Protocol |
+| Your endpoint ends in | Model type → Request protocol |
 | --- | --- |
 | `/v1/responses` | OpenAI → Responses API |
 | `/v1/chat/completions` | OpenAI → Chat Completions API |
 | `/v1/messages` | Anthropic → Messages API |
 
-Use the provider's documentation for the protocol, cache, pricing, and reasoning fields.
+- **Server address** — a base URL; the standard path for the protocol is appended. Tick **Use complete request URL** if your provider uses a different path.
+- **Model name** is what the API receives; **Display name** is only the label in Cursor.
+- **Context window** and **maximum output** — set them to the model's real limits. The context window also decides when automatic compaction starts.
+- **Reasoning effort** — used when Cursor doesn't send one, and it is the level Cursor's picker selects by default for this model.
+- A passing text test doesn't prove streaming tool calls work. Try a tool call once.
 
-- **Server address:** A base address or a full request URL is accepted. The final path has to match the provider.
-- **Model ID:** Use the identifier the API accepts. The display name only changes the label in Cursor.
-- **Context and output limits:** Set these from the model's actual limits.
-- **Custom headers and extra parameters:** JSON objects containing fields the provider accepts.
-- **Tool calling:** A successful text test does not show that streaming tool calls work. Try a tool call separately.
+## CLIProxyAPI
 
-## Data directory
+[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) is a local proxy that exposes the accounts you add to it through OpenAI- and Anthropic-compatible APIs. Cursor BYOK can run it for you.
 
-Runtime data stays in the home directory when you replace the application:
+```text
+Cursor ──► Cursor BYOK ──► CLIProxyAPI (127.0.0.1:8317) ──► model services
+```
+
+1. **System settings → Show CLIProxyAPI**, then open the **CLIProxyAPI** page.
+2. **Choose directory** (the folder containing `cli-proxy-api` and its `config.yaml`) and click **Start**. It keeps running while the app is in the tray and stops when you quit the app. Accounts and models are managed on CLIProxyAPI's own **Management page**.
+3. Add a model in Cursor BYOK with Server address `http://127.0.0.1:8317`, one of the keys in CLIProxyAPI's `access.api-keys` as the API Key, and the protocol that matches the model.
+
+Recommendations:
+
+- Set `server.host: "127.0.0.1"` in CLIProxyAPI's `config.yaml` so only this computer can use it, then restart it.
+- CLIProxyAPI may rename tools on the way to the model; when a model replies with a shortened alias (for example `banner_Read`), Cursor BYOK maps it back to the tool it offered.
+- When every account is cooling down, CLIProxyAPI answers with a long `reset after …`. Cursor BYOK reports it right away instead of retrying.
+
+## Remote SSH
+
+To use a BYOK model in an Agent on a Remote SSH host, set `cursorAgentHost.remoteInferenceRoute` to `always` in that host's remote settings and reload the window. The app's **SSH** guide walks through it; details are in [docs/remote-ssh.md](./docs/remote-ssh.md).
+
+## Data
+
+All data lives in your home directory and survives app updates and reinstalls.
 
 | System | Directory |
 | --- | --- |
@@ -106,44 +111,39 @@ Runtime data stays in the home directory when you replace the application:
 
 ```text
 .cursor-byok-v3/
-├── cursor-byok.db   # models, settings, and runtime records
+├── cursor-byok.db   # models, settings, conversations, call history
 ├── ca/              # local CA certificate and private key
-├── plugins/         # installed plugins and plugin data
-└── logs/            # desktop logs
+├── plugins/         # installed plugins and their data
+└── logs/            # daily logs
 ```
 
-Quit Cursor BYOK, including the tray process, before copying this directory. The database WAL can still hold data while the app is running. Backups can contain API keys and the CA private key. A standalone server can set its database with `CURSOR_DATABASE_URL`.
+Quit Cursor BYOK (including the tray icon) before copying this folder. Backups contain your API keys and the CA private key. **System settings** can clean up unused conversation data and reclaim space. Run only one instance per database.
 
-Check for updates in the application, or download a build from this repository's Releases. Run one application instance against a database.
+## TAB completion
 
-## TAB and official accounts
+Tab completion is separate from Agent models. Choose it under **System settings → TAB settings**:
 
-In **Settings → TAB**:
-
-| Mode | Behavior |
+| Mode | Uses |
 | --- | --- |
-| Public service | Uses the shared TAB service. Availability depends on that service. |
-| Direct | Uses the official TAB service for the current Cursor account. |
-| Custom | Uses the TAB address you enter. |
-
-TAB is separate from Agent model channels. An Agent API key does not add official TAB quota. **Auto** selects Cursor's models.
+| Use public service | a shared public TAB service |
+| Direct | Cursor's official TAB for your Cursor account |
+| Custom | a TAB address you enter |
 
 ## Troubleshooting
 
-| Symptom | What to check |
+| Symptom | Check |
 | --- | --- |
-| The configured model is missing in Cursor | The model and local integration are enabled, Cursor was fully restarted, and the conversation is new. |
-| The connection test passes, but Agent tools fail | The selected protocol supports streaming tool calls. Read the error in the call record. |
-| `Cursor message is missing image` | Install [v1.0.19](https://github.com/Jasun0925/cursor-byok/releases/tag/v1.0.19) or newer. Older builds stop when history contains a `Uint8Array` image. |
-| `ConversationStateStructure.summary` / `ThirtyTwoBit` | Install [v1.0.18](https://github.com/Jasun0925/cursor-byok/releases/tag/v1.0.18) or newer. |
-| 401 / 403 | Credentials, endpoint, model permission, or plugin login. |
-| 429 / quota | Provider limits, or another model channel. |
-| Data is missing after an upgrade | The same OS user and data directory, and the application copy you launched. |
-| TAB fails while Agent works | TAB mode, service availability, and the official account quota. |
+| Your model isn't in Cursor's picker | Takeover is on, the model is enabled, Cursor was fully restarted, and the conversation is new. |
+| Test passes but Agent tools fail | The protocol supports streaming tool calls; the error is in **Call history**. |
+| 401 / 403 | API key, endpoint, model permission, or plugin login. |
+| 429 | Provider quota. With CLIProxyAPI, `reset after …` tells you when it frees up. |
+| A Fast request is refused | The provider may charge separately for its fast tier or not offer it for this model; turn Fast off. |
+| Data missing after an upgrade | Same OS user and data folder, and you opened the updated app. |
+| TAB fails while Agent works | TAB mode, the TAB service, and the official account's quota. |
 
-## Building from source
+## Build from source
 
-Install Rust stable, Node.js 22 with npm, Make, and the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/) for your platform. On Windows, Make is available through Scoop or Chocolatey.
+Requires Rust stable, Node.js 22 with npm, Make, and the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/).
 
 ```bash
 git clone https://github.com/Jasun0925/cursor-byok.git
@@ -152,53 +152,50 @@ npm --prefix apps/desktop ci
 make build-desktop
 ```
 
-The first build compiles every dependency. It writes a local updater signing key to `.tauri/cursor-byok.local.key`. Git ignores that file.
+| Platform | Output |
+| --- | --- |
+| macOS | `target/release/bundle/macos/Cursor BYOK.app` — drag it into Applications with Finder |
+| Windows | `target/release/bundle/nsis/*-setup.exe` |
+| Linux | `.deb`, `.rpm`, `.AppImage` under `target/release/bundle/` |
 
-Quit Cursor BYOK, including the tray, before replacing the installed app.
-
-| Platform | Build output | Installation |
-| --- | --- | --- |
-| macOS | `target/release/bundle/macos/Cursor BYOK.app` | Drag it into Applications in Finder. |
-| Windows | `target/release/bundle/nsis/*-setup.exe` | Run the installer. |
-| Linux | `deb`, `rpm`, and `appimage` under `target/release/bundle/` | Install the package for your distribution. |
-
-A macOS app built on the same machine opens directly. If another Mac reports the copied app as damaged, run `xattr -dr com.apple.quarantine "/Applications/Cursor BYOK.app"`. macOS App Management can block a terminal from replacing `/Applications`; use Finder. An in-app update installs the GitHub Release over a locally built app. Replacing the application leaves `~/.cursor-byok-v3/` in place.
+Quit the installed app (including the tray) before replacing it. A local build is signed with a local key in `.tauri/` (ignored by Git); an in-app update later replaces it with the published build. If another Mac says a copied app is damaged, run `xattr -dr com.apple.quarantine "/Applications/Cursor BYOK.app"`.
 
 ```bash
-make dev-web         # local server and web UI
-make dev-desktop     # Tauri desktop development
-make check           # formatting, Clippy, tests, and frontend checks
-make build-server    # standalone Rust server
-make build-docker    # Docker image
-```
-
-Development instances use local data. Keep them separate from the installed application. `make build-desktop` signs with the local development key. Published packages come from the release workflow.
-
-## Layout
-
-```text
-Cursor Agent requests and tool results
-    ↓
-Local integration and request compilation → Agent runtime ↔ SQLite
-    ↓                                          ↑
-Provider adapter → model API → text and tool requests
-                                    ↓
-                              Cursor runs tools
-                                    ↓
-                              results continue the turn
+make dev-desktop   # desktop app in development mode
+make dev-web       # local server and web UI
+make check         # formatting, Clippy, tests, frontend checks
+make build-server  # standalone server
+make build-docker  # Docker image
 ```
 
 ```text
 cursor-byok/
-├── apps/desktop/        # React UI and Tauri lifecycle
-├── server/              # gateway, Cursor protocol, providers, SQLite
+├── apps/desktop/        # React UI and Tauri desktop shell
+├── server/              # gateway: Cursor protocol, Agent runtime, model providers, SQLite
 ├── crates/semble-core/  # local code indexing and search
-├── protocols/cursor/    # Cursor protobuf sources
+├── protocols/cursor/    # Cursor protobuf definitions
 └── .github/workflows/   # CI and desktop releases
 ```
 
+## Version history
+
+| Version | Highlights |
+| --- | --- |
+| [v2.1.1](https://github.com/Jasun0925/cursor-byok/releases/tag/v2.1.1) | Cursor's default effort follows the model's configured effort, so subagents no longer show High. Fast reaches Anthropic Messages models (`speed: "fast"`). Shortened tool aliases from CLIProxyAPI are mapped back. |
+| [v2.1.0](https://github.com/Jasun0925/cursor-byok/releases/tag/v2.1.0) | Compaction reuses the prompt cache. Subagents inherit the parent's effort and context. Anthropic Messages accepts tools with union schemas. Long rate limits fail at once. WebFetch `limit` on the first fetch. |
+| [v2.0.0](https://github.com/Jasun0925/cursor-byok/releases/tag/v2.0.0) | Saved history is never rewritten for missing tool results. Compaction no longer stops at 30 seconds and falls back to the full history. Shorter git status in context. |
+| [v1.0.24](https://github.com/Jasun0925/cursor-byok/releases/tag/v1.0.24) | Upstream v1.2.4: batched compaction, per-model context windows, usage estimates, HTTP/2, model export/import, token prices, system theme. |
+| [v1.0.23](https://github.com/Jasun0925/cursor-byok/releases/tag/v1.0.23) | Messages from Cursor 3.29+ (`data_binary`). |
+| [v1.0.22](https://github.com/Jasun0925/cursor-byok/releases/tag/v1.0.22) | Storage cleanup; built-in plugins renew OAuth credentials. |
+| [v1.0.21](https://github.com/Jasun0925/cursor-byok/releases/tag/v1.0.21) | CLIProxyAPI page; minimize to tray. |
+| [v1.0.20](https://github.com/Jasun0925/cursor-byok/releases/tag/v1.0.20) | Tool images carry to the next turn; Review lists edited files after reload. |
+| [v1.0.19](https://github.com/Jasun0925/cursor-byok/releases/tag/v1.0.19) | Fixes `Cursor message is missing image`. |
+| [v1.0.18](https://github.com/Jasun0925/cursor-byok/releases/tag/v1.0.18) | First release of this fork; fixes `ConversationStateStructure.summary` / `ThirtyTwoBit`. |
+
+Full notes for each version are on the [Releases](https://github.com/Jasun0925/cursor-byok/releases) page.
+
 ## Feedback
 
-Report problems in [Issues](https://github.com/Jasun0925/cursor-byok/issues). Include the operating system, Cursor version, BYOK version, protocol, steps, and a redacted error. Leave out credentials and private conversations.
+Open an [issue](https://github.com/Jasun0925/cursor-byok/issues) with your OS, Cursor version, Cursor BYOK version, protocol, the steps, and the error with secrets removed. Don't include API keys or private conversations.
 
-Thanks to [leookun](https://github.com/leookun) and the [upstream contributors](https://github.com/leookun/cursor-byok/graphs/contributors). Distributed under the [MIT License](./LICENSE).
+Thanks to [leookun](https://github.com/leookun) and the [upstream contributors](https://github.com/leookun/cursor-byok/graphs/contributors). [MIT License](./LICENSE).
