@@ -379,6 +379,7 @@ fn failure(
         RunFailure::Protocol(_) => true,
         RunFailure::Provider(message) if is_rejected_request(message) => false,
         RunFailure::Provider(message) if is_long_rate_limit(message) => false,
+        RunFailure::Provider(message) if is_credits_required(message) => false,
         RunFailure::Provider(_) => true,
         RunFailure::ProviderRefusal(_) | RunFailure::Store(_) | RunFailure::Client(_) => false,
     };
@@ -432,6 +433,15 @@ fn is_long_rate_limit(message: &str) -> bool {
         .captures(body)
         .and_then(|captures| go_duration(&captures[1]))
         .is_some_and(|duration| duration > LONG_RATE_LIMIT)
+}
+
+/// A 429 refusing a paid feature, such as fast mode on an account without usage
+/// credits: `"error_code": "credits_required"`. The account setting decides the
+/// outcome, so every retry fails the same way.
+fn is_credits_required(message: &str) -> bool {
+    message.split_once(": ").is_some_and(|(head, body)| {
+        head.split_whitespace().any(|token| token == "429") && body.contains("\"credits_required\"")
+    })
 }
 
 /// Parses a Go `time.Duration` string such as `3h56m44s` or `1.5s`.
@@ -658,6 +668,19 @@ mod tests {
     fn reset_text_outside_a_429_does_not_change_retries() {
         assert!(provider("Anthropic 503 Service Unavailable: (reset after 3h0m0s)").retryable);
         assert!(provider("Anthropic 502 Bad Gateway: upstream 429 (reset after 3h0m0s)").retryable);
+    }
+
+    #[test]
+    fn fast_mode_without_usage_credits_is_not_retried() {
+        // Verbatim body returned for `speed: "fast"` on a subscription account.
+        let unpaid = provider(
+            "Anthropic 429 Too Many Requests: {\"type\":\"error\",\"error\":{\"type\":\
+             \"rate_limit_error\",\"message\":\"Usage credits are required for fast mode.\",\
+             \"details\":{\"error_code\":\"credits_required\",\"can_user_purchase_credits\":true,\
+             \"disabled_reason\":\"org_level_disabled\"}}}",
+        );
+        assert!(!unpaid.retryable);
+        assert!(provider("Anthropic 503 Service Unavailable: \"credits_required\"").retryable);
     }
 
     #[test]

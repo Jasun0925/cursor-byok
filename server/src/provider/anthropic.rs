@@ -7,7 +7,9 @@ use serde_json::{json, Value};
 
 use crate::{
     config::ProviderConfig,
-    model::{ContentPart, ModelInvocation, ProjectedContent, ProjectedMessage, Role, Usage},
+    model::{
+        ContentPart, ModelInvocation, ModelLatency, ProjectedContent, ProjectedMessage, Role, Usage,
+    },
     Error, Result,
 };
 
@@ -305,6 +307,9 @@ fn apply_model(body: &mut Value, model: &crate::model::ModelSpec) -> Result<()> 
     if let Some(effort) = &model.reasoning.effort {
         object.insert("output_config".into(), json!({"effort":effort}));
     }
+    if model.latency == ModelLatency::Fast {
+        object.insert("speed".into(), json!("fast"));
+    }
     Ok(())
 }
 
@@ -523,6 +528,18 @@ fn collapse_anthropic_finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_latency_requests_fast_speed() {
+        let mut model = crate::model::ModelSpec::new("claude-opus-5-5");
+        let mut body = json!({});
+        apply_model(&mut body, &model).unwrap();
+        assert_eq!(body.get("speed"), None);
+
+        model.latency = ModelLatency::Fast;
+        apply_model(&mut body, &model).unwrap();
+        assert_eq!(body["speed"], "fast");
+    }
 
     #[test]
     fn a_refusal_never_executes_the_tool_blocks_it_streamed() {
