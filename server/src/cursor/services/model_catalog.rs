@@ -232,6 +232,16 @@ const EFFORTS: [(&str, &str); 5] = [
     ("max", "Max"),
 ];
 const DEFAULT_CONTEXT: &str = "200k";
+const DEFAULT_EFFORT: &str = "high";
+
+/// The variant Cursor shows and starts from when only the model is chosen,
+/// such as for a subagent. It follows the effort configured for the model.
+fn default_effort(model: &ModelConfig) -> &'static str {
+    model
+        .configured_effort()
+        .and_then(|configured| EFFORTS.iter().find(|(effort, _)| *effort == configured))
+        .map_or(DEFAULT_EFFORT, |(effort, _)| effort)
+}
 
 fn configured_context(context_window_tokens: Option<u64>) -> Option<(String, String)> {
     context_window_tokens.map(|tokens| {
@@ -490,7 +500,10 @@ fn available_model(model: &ModelConfig) -> AvailableModel {
         &tooltip,
         &contexts,
         true,
-        &default_context,
+        DefaultVariant {
+            context: &default_context,
+            effort: default_effort(model),
+        },
     );
     let legacy_slugs = variants
         .iter()
@@ -617,13 +630,20 @@ fn model_parameters(
     parameters
 }
 
+/// The context and effort of the variant Cursor selects when only the model is chosen.
+#[derive(Clone, Copy)]
+struct DefaultVariant<'a> {
+    context: &'a str,
+    effort: &'a str,
+}
+
 fn model_variants(
     name: &str,
     display_name: &str,
     tooltip: &TooltipData,
     contexts: &[(String, String)],
     thinking: bool,
-    default_context: &str,
+    default: DefaultVariant,
 ) -> Vec<ModelVariant> {
     // 非思考模型没有 Effort 轴,变体网格只剩 Context × Fast。
     let efforts: &[Option<(&str, &str)>] = if thinking {
@@ -648,7 +668,7 @@ fn model_variants(
                     context,
                     *effort,
                     fast,
-                    default_context,
+                    default,
                 ));
             }
         }
@@ -663,10 +683,10 @@ fn model_variant(
     context: &str,
     effort: Option<(&str, &str)>,
     fast: bool,
-    default_context: &str,
+    default: DefaultVariant,
 ) -> ModelVariant {
     let mut suffix = Vec::with_capacity(3);
-    if context != default_context {
+    if context != default.context {
         suffix.push(context_display_name(context));
     }
     if let Some((_, effort_name)) = effort {
@@ -683,8 +703,9 @@ fn model_variant(
             "{display_name} <span style=\"color: var(--cursor-text-tertiary);\">{suffix}</span>"
         )
     };
-    let is_default =
-        context == default_context && !fast && effort.is_none_or(|(effort, _)| effort == "high");
+    let is_default = context == default.context
+        && !fast
+        && effort.is_none_or(|(effort, _)| effort == default.effort);
     let mut parameter_values = vec![ModelParameterValue {
         id: "context".into(),
         value: context.into(),
@@ -750,7 +771,10 @@ fn available_plugin_model(model: &PluginModelDescriptor) -> AvailableModel {
         &tooltip,
         &contexts,
         true,
-        DEFAULT_CONTEXT,
+        DefaultVariant {
+            context: DEFAULT_CONTEXT,
+            effort: DEFAULT_EFFORT,
+        },
     );
     let legacy_slugs = variants
         .iter()
@@ -955,6 +979,37 @@ mod tests {
         );
         assert!(default.display_name.contains("High"));
         assert!(!default.display_name.contains("272K"));
+    }
+
+    fn default_variant_effort(model: &ModelConfig) -> String {
+        let defaults: Vec<_> = available_model(model)
+            .variants
+            .into_iter()
+            .filter(|variant| variant.is_default_non_max_config == Some(true))
+            .collect();
+        assert_eq!(defaults.len(), 1);
+        defaults[0]
+            .parameter_values
+            .iter()
+            .find(|parameter| parameter.id == "reasoning")
+            .expect("reasoning parameter")
+            .value
+            .clone()
+    }
+
+    #[test]
+    fn configured_effort_is_the_default_model_variant() {
+        let mut model = model();
+        model.model_type = ModelType::Anthropic;
+        model.anthropic_thinking_effort = Some("medium".into());
+        assert_eq!(default_variant_effort(&model), "medium");
+
+        model.anthropic_thinking_effort = Some("none".into());
+        assert_eq!(default_variant_effort(&model), "high");
+
+        model.model_type = ModelType::OpenAi;
+        model.reasoning_effort = Some("low".into());
+        assert_eq!(default_variant_effort(&model), "low");
     }
 
     #[test]

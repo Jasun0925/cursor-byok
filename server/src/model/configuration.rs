@@ -192,6 +192,13 @@ impl ModelConfig {
         }
     }
 
+    pub fn configured_effort(&self) -> Option<&str> {
+        match self.model_type {
+            ModelType::OpenAi => self.reasoning_effort.as_deref(),
+            ModelType::Anthropic => self.anthropic_thinking_effort.as_deref(),
+        }
+    }
+
     pub fn configure(&self, model: &mut super::ModelSpec) {
         model.display_name = Some(self.display_name.clone());
         if !model.inherit_model_options {
@@ -203,10 +210,7 @@ impl ModelConfig {
         if let Some(context_window_tokens) = self.context_window_tokens {
             model.context_window_tokens = Some(context_window_tokens);
         }
-        let configured_effort = match self.model_type {
-            ModelType::OpenAi => self.reasoning_effort.clone(),
-            ModelType::Anthropic => self.anthropic_thinking_effort.clone(),
-        };
+        let configured_effort = self.configured_effort().map(str::to_owned);
         if configured_effort.as_deref() == Some("none") {
             // An explicit "none" setting suppresses a reasoning value that Cursor
             // selected for this model. This is needed by providers that reject
